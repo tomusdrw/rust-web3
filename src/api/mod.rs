@@ -136,7 +136,11 @@ impl<T: Transport> Web3<T> {
         confirm::wait_for_confirmations(self.eth(), self.eth_filter(), poll_interval, confirmations, check).await
     }
 
-    /// Sends transaction and returns future resolved after transaction is confirmed
+    /// Broadcasts the transaction once and waits for a mined receipt.
+    ///
+    /// With zero additional confirmations, the first receipt lookup is immediate.
+    /// Pending transactions are polled every `poll_interval` until inclusion or an RPC error.
+    /// Set a caller-side timeout if the wait needs a deadline.
     pub async fn send_transaction_with_confirmation(
         &self,
         tx: TransactionRequest,
@@ -146,7 +150,10 @@ impl<T: Transport> Web3<T> {
         confirm::send_transaction_with_confirmation(self.transport.clone(), tx, poll_interval, confirmations).await
     }
 
-    /// Sends raw transaction and returns future resolved after transaction is confirmed
+    /// Broadcasts a signed transaction once and waits for a mined receipt.
+    ///
+    /// The polling and confirmation semantics are the same as for
+    /// [`send_transaction_with_confirmation`](Self::send_transaction_with_confirmation).
     pub async fn send_raw_transaction_with_confirmation(
         &self,
         tx: Bytes,
