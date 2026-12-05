@@ -193,7 +193,8 @@ pub fn keccak256(bytes: &[u8]) -> [u8; 32] {
 /// Result of the name hash algorithm.
 pub type NameHash = [u8; 32];
 
-/// Compute the hash of a domain name using the namehash algorithm.
+/// Hash the UTF-8 labels of an already normalized ENS name.
+/// For user input, use [`normalized_namehash`](crate::contract::ens::normalized_namehash) to apply ENSIP-15 first.
 ///
 /// [Specification](https://docs.ens.domains/contract-api-reference/name-processing#hashing-names)
 pub fn namehash(name: &str) -> NameHash {
