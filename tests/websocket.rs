@@ -9,9 +9,14 @@ use tokio::{
     time::timeout,
 };
 use tokio_util::compat::TokioAsyncReadCompatExt;
-use web3::{api::SubscriptionId, futures::StreamExt, transports::WebSocket, DuplexTransport, Web3};
+use web3::{
+    api::SubscriptionId, futures::StreamExt, transports::WebSocket, BatchTransport, DuplexTransport, Error, Transport,
+    Web3,
+};
 
-async fn server(stream: impl AsyncRead + AsyncWrite + Unpin) {
+async fn handshake<T: AsyncRead + AsyncWrite + Unpin>(
+    stream: T,
+) -> soketto::connection::Builder<tokio_util::compat::Compat<T>> {
     let mut handshake = Server::new(stream.compat());
     let request = handshake.receive_request().await.unwrap();
     assert_eq!(request.path(), "/rpc?chain=dev");
@@ -20,7 +25,11 @@ async fn server(stream: impl AsyncRead + AsyncWrite + Unpin) {
         protocol: None,
     };
     handshake.send_response(&accept).await.unwrap();
-    let (mut sender, mut receiver) = handshake.into_builder().finish();
+    handshake.into_builder()
+}
+
+async fn server(stream: impl AsyncRead + AsyncWrite + Unpin) {
+    let (mut sender, mut receiver) = handshake(stream).await.finish();
     let mut calls = Vec::new();
     for _ in 0..2 {
         let mut data = Vec::new();
@@ -67,6 +76,58 @@ async fn subscriptions_and_concurrent_requests_share_a_connection() {
             async { server(listener.accept().await.unwrap().0).await },
             client(&endpoint)
         );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_batches_restore_order_and_preserve_rpc_errors() {
+    timeout(Duration::from_secs(10), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("ws://{}/rpc?chain=dev", listener.local_addr().unwrap());
+        let peer = async {
+            let (mut sender, mut receiver) = handshake(listener.accept().await.unwrap().0).await.finish();
+            let mut messages = Vec::new();
+            for _ in 0..3 {
+                let mut data = Vec::new();
+                receiver.receive_data(&mut data).await.unwrap();
+                messages.push(serde_json::from_slice::<Value>(&data).unwrap());
+            }
+            for message in messages.into_iter().rev() {
+                let reply = |call: &Value| {
+                    if call["method"] == "unknown" {
+                        json!({"jsonrpc":"2.0","id":call["id"],"error":{"code":-32601,"message":"unknown method"}})
+                    } else {
+                        json!({"jsonrpc":"2.0","id":call["id"],"result":call["method"]})
+                    }
+                };
+                let response = match message.as_array() {
+                    Some(calls) => Value::Array(calls.iter().rev().map(reply).collect()),
+                    None => reply(&message),
+                };
+                sender.send_text(&response.to_string()).await.unwrap();
+            }
+            sender.flush().await.unwrap();
+        };
+        let client = async {
+            let ws = WebSocket::new(&endpoint).await.unwrap();
+            let a = ws.prepare("a", vec![]);
+            let b = ws.prepare("b", vec![]);
+            let first = ws.send_batch([a, ws.prepare("unknown", vec![])]);
+            let single = ws.execute("single", vec![]);
+            let second = ws.send_batch([b, ws.prepare("c", vec![])]);
+            let (first, single, second) = tokio::join!(first, single, second);
+            let first = first.unwrap();
+            assert!(matches!(first.as_slice(), [Ok(a), Err(Error::Rpc(err))]
+                if a == "a" && err.code.code() == -32601 && err.message == "unknown method"));
+            assert_eq!(single.unwrap(), json!("single"));
+            assert_eq!(
+                second.unwrap().into_iter().collect::<Result<Vec<_>, _>>().unwrap(),
+                vec![json!("b"), json!("c")]
+            );
+        };
+        tokio::join!(peer, client);
     })
     .await
     .unwrap();
