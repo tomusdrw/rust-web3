@@ -125,7 +125,7 @@ impl WsServerTask {
 
         let addrs = format!("{}:{}", host, port);
 
-        log::trace!("Connecting TcpStream with address: {}", addrs);
+        log::trace!("Connecting WebSocket TCP stream on port {}", port);
         let stream = compat::raw_tcp_stream(addrs).await?;
         stream.set_nodelay(true)?;
         let socket = if scheme == "wss" {
@@ -155,11 +155,6 @@ impl WsServerTask {
             None => url.path().to_owned(),
         };
 
-        log::trace!(
-            "Connecting websocket client with host: {} and resource: {}",
-            host,
-            resource
-        );
         let mut client = Client::new(socket, host, &resource);
         let maybe_encoded = url.password().map(|password| {
             use headers::authorization::{Authorization, Credentials};
@@ -220,20 +215,20 @@ impl WsServerTask {
                         }
                         let res = sender.send_text(request).await;
                         let res2 = sender.flush().await;
-                        if let Err(e) = res.and(res2) {
+                        if res.and(res2).is_err() {
                             // TODO [ToDr] Re-connect.
-                            log::error!("WS connection error: {:?}", e);
+                            log::error!("[id:{}] WebSocket write failed", id);
                             pending.remove(&id);
                         }
                     }
                     Some(TransportMessage::Subscribe { id, sink }) => {
-                        if subscriptions.insert(id.clone(), sink).is_some() {
-                            log::warn!("Replacing already-registered subscription with id {:?}", id);
+                        if subscriptions.insert(id, sink).is_some() {
+                            log::warn!("Replacing already-registered subscription");
                         }
                     }
                     Some(TransportMessage::Unsubscribe { id }) => {
                         if subscriptions.remove(&id).is_none() {
-                            log::warn!("Unsubscribing from non-existent subscription with id {:?}", id);
+                            log::warn!("Unsubscribing from unknown subscription");
                         }
                     }
                     None => {}
@@ -242,8 +237,8 @@ impl WsServerTask {
                     Some(Ok(data)) => {
                         handle_message(&data, &subscriptions, &mut pending);
                     },
-                    Some(Err(e)) => {
-                        log::error!("WS connection error: {:?}", e);
+                    Some(Err(_)) => {
+                        log::error!("WebSocket read failed");
                         break;
                     },
                     None => break,
@@ -297,7 +292,7 @@ fn handle_message(
     subscriptions: &BTreeMap<SubscriptionId, Subscription>,
     pending: &mut BTreeMap<RequestId, Pending>,
 ) {
-    log::trace!("Message received: {:?}", data);
+    log::trace!("Received WebSocket message ({} bytes)", data.len());
     if let Ok(notification) = helpers::to_notification_from_slice(data) {
         if let rpc::Params::Map(params) = notification.params {
             let id = params.get("subscription");
@@ -306,14 +301,14 @@ fn handle_message(
             if let (Some(&rpc::Value::String(ref id)), Some(result)) = (id, result) {
                 let id: SubscriptionId = id.clone().into();
                 if let Some(stream) = subscriptions.get(&id) {
-                    if let Err(e) = stream.unbounded_send(result.clone()) {
-                        log::error!("Error sending notification: {:?} (id: {:?}", e, id);
+                    if stream.unbounded_send(result.clone()).is_err() {
+                        log::error!("Notification receiver dropped");
                     }
                 } else {
-                    log::warn!("Got notification for unknown subscription (id: {:?})", id);
+                    log::warn!("Got notification for unknown subscription");
                 }
             } else {
-                log::error!("Got unsupported notification (id: {:?})", id);
+                log::error!("Got unsupported notification");
             }
         }
     } else {
@@ -332,15 +327,15 @@ fn handle_message(
 
         if let rpc::Id::Num(num) = id {
             if let Some(request) = pending.remove(&(num as usize)) {
-                log::trace!("Responding to (id: {:?}) with {:?}", num, outputs);
-                if let Err(err) = request.send(helpers::to_results_from_outputs(outputs)) {
-                    log::warn!("Sending a response to deallocated channel: {:?}", err);
+                log::trace!("[id:{}] delivering {} response(s)", num, outputs.len());
+                if request.send(helpers::to_results_from_outputs(outputs)).is_err() {
+                    log::warn!("[id:{}] response receiver dropped", num);
                 }
             } else {
                 log::warn!("Got response for unknown request (id: {:?})", num);
             }
         } else {
-            log::warn!("Got unsupported response (id: {:?})", id);
+            log::warn!("Got response with unsupported ID type");
         }
     }
 }
@@ -395,7 +390,7 @@ impl WebSocket {
 
     fn send_request(&self, id: RequestId, request: rpc::Request) -> error::Result<oneshot::Receiver<BatchResult>> {
         let request = helpers::to_string(&request);
-        log::debug!("[{}] Calling: {}", id, request);
+        log::debug!("[id:{}] sending request ({} bytes)", id, request.len());
         let (sender, receiver) = oneshot::channel();
         self.send(TransportMessage::Request { id, request, sender })?;
         Ok(receiver)

@@ -1,5 +1,8 @@
 #![cfg(all(unix, feature = "ipc-tokio"))]
 
+#[path = "support/logs.rs"]
+mod logs;
+
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::{
@@ -62,6 +65,35 @@ async fn ipc_handles_fragmented_and_concatenated_messages() {
             assert_eq!(results, [json!("1337"), json!("0x539")]);
         };
         tokio::join!(server, client);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_request_keeps_undelivered_response_out_of_logs() {
+    logs::start();
+    timeout(Duration::from_secs(10), async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let ipc = Ipc::new(path).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut events = ipc.subscribe(SubscriptionId::from("heads".to_owned())).unwrap();
+        let (id, call) = ipc.prepare("example_method", vec![]);
+        drop(ipc.send(id, call));
+        let mut buf = [0; 1024];
+        assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+        let reply = json!({"jsonrpc":"2.0","id":id,"result":"example_undelivered"});
+        let notification =
+            r#"{"jsonrpc":"2.0","method":"eth_subscription","params":{"subscription":"heads","result":42}}"#;
+        socket
+            .write_all(format!("{reply}{notification}").as_bytes())
+            .await
+            .unwrap();
+        // Delivery of the following notification means the cancelled reply was processed.
+        assert_eq!(events.next().await, Some(json!(42)));
+        logs::assert_omitted(&["example_undelivered"]);
     })
     .await
     .unwrap();

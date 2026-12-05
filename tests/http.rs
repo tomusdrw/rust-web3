@@ -1,5 +1,8 @@
 #![cfg(all(feature = "http", not(target_arch = "wasm32")))]
 
+#[path = "support/logs.rs"]
+mod logs;
+
 use http_body_util::{BodyExt, Full};
 use hyper::{
     body::{Bytes, Incoming},
@@ -196,4 +199,44 @@ async fn ens_lookup_normalizes_case_and_round_trips_contract_abi() {
     let ens = Ens::new(http);
     assert_eq!(ens.owner("Alice.ETH").await.unwrap(), Address::repeat_byte(0xab));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn request_and_response_contents_stay_out_of_logs() {
+    logs::start();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!(
+        "http://example_user:example_pass@{}/rpc?key=example_query",
+        listener.local_addr().unwrap()
+    );
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let http = Http::with_client(client, endpoint.parse().unwrap());
+    let server = tokio::spawn(async move {
+        serve(listener.accept().await.unwrap().0, |call| {
+            assert_eq!(call["params"], json!(["example_param"]));
+            (
+                StatusCode::OK,
+                json!({"jsonrpc":"2.0","id":call["id"],"result":"example_result"}).to_string(),
+            )
+        })
+        .await;
+    });
+    assert_eq!(
+        http.execute("example_method", vec![json!("example_param")])
+            .await
+            .unwrap(),
+        json!("example_result")
+    );
+    server.await.unwrap();
+    logs::assert_omitted(&[
+        "example_user",
+        "example_pass",
+        "example_query",
+        "example_param",
+        "example_result",
+    ]);
 }
