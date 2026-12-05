@@ -62,6 +62,10 @@ hex-literal = "1.1.0"
 wasm-bindgen-test = "0.3.80"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rcgen = "0.14.11"
+tempfile = "3.27.0"
+tokio-util = { version = "0.7.20", features = ["compat"] }
+tokio-rustls = "0.26.6"
 hyper = { version = "1.13.0", default-features = false, features = ["server"] }
 hyper-util = { version = "0.1.21", features = ["full"] }
 http-body-util = "0.1.5"
