@@ -57,8 +57,8 @@ where
 {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context, buf: &mut [u8]) -> Poll<Result<usize, std::io::Error>> {
         match self.get_mut() {
-            MaybeTlsStream::Plain(ref mut s) => Pin::new(s).poll_read(cx, buf),
-            MaybeTlsStream::Tls(ref mut s) => Pin::new(s).poll_read(cx, buf),
+            MaybeTlsStream::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            MaybeTlsStream::Tls(s) => Pin::new(s).poll_read(cx, buf),
         }
     }
 }
@@ -70,22 +70,22 @@ where
 {
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context, buf: &[u8]) -> Poll<Result<usize, std::io::Error>> {
         match self.get_mut() {
-            MaybeTlsStream::Plain(ref mut s) => Pin::new(s).poll_write(cx, buf),
-            MaybeTlsStream::Tls(ref mut s) => Pin::new(s).poll_write(cx, buf),
+            MaybeTlsStream::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            MaybeTlsStream::Tls(s) => Pin::new(s).poll_write(cx, buf),
         }
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Result<(), std::io::Error>> {
         match self.get_mut() {
-            MaybeTlsStream::Plain(ref mut s) => Pin::new(s).poll_flush(cx),
-            MaybeTlsStream::Tls(ref mut s) => Pin::new(s).poll_flush(cx),
+            MaybeTlsStream::Plain(s) => Pin::new(s).poll_flush(cx),
+            MaybeTlsStream::Tls(s) => Pin::new(s).poll_flush(cx),
         }
     }
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Result<(), std::io::Error>> {
         match self.get_mut() {
-            MaybeTlsStream::Plain(ref mut s) => Pin::new(s).poll_close(cx),
-            MaybeTlsStream::Tls(ref mut s) => Pin::new(s).poll_close(cx),
+            MaybeTlsStream::Plain(s) => Pin::new(s).poll_close(cx),
+            MaybeTlsStream::Tls(s) => Pin::new(s).poll_close(cx),
         }
     }
 }
@@ -131,8 +131,8 @@ impl WsServerTask {
         let socket = if scheme == "wss" {
             #[cfg(any(feature = "ws-tls-tokio", feature = "ws-tls-async-std"))]
             {
-                let stream = async_native_tls::connect(host, stream).await?;
-                MaybeTlsStream::Tls(compat::compat(stream))
+                let stream = async_native_tls::connect(host, compat::compat(stream)).await?;
+                MaybeTlsStream::Tls(stream)
             }
             #[cfg(all(
                 feature = "ws-rustls-tokio",
@@ -383,8 +383,8 @@ impl WebSocket {
         // Spawn background task for the transport.
         #[cfg(feature = "ws-tokio")]
         tokio::spawn(task.into_task(stream));
-        #[cfg(feature = "ws-async-std")]
-        async_std::task::spawn(task.into_task(stream));
+        #[cfg(all(feature = "ws-async-std", not(feature = "ws-tokio")))]
+        async_global_executor::spawn(task.into_task(stream)).detach();
 
         Ok(Self { id, requests: sink })
     }
@@ -510,10 +510,10 @@ impl DuplexTransport for WebSocket {
 }
 
 /// Compatibility layer between async-std and tokio
-#[cfg(feature = "ws-async-std")]
+#[cfg(all(feature = "ws-async-std", not(feature = "ws-tokio")))]
 #[doc(hidden)]
 pub mod compat {
-    pub use async_std::net::{TcpListener, TcpStream};
+    pub use async_net::{TcpListener, TcpStream};
     /// TLS stream type for async-std runtime.
     #[cfg(feature = "ws-tls-async-std")]
     pub type TlsStream = async_native_tls::TlsStream<TcpStream>;
@@ -545,13 +545,19 @@ pub mod compat {
     /// async-std compatible TcpListener.
     pub type TcpListener = tokio::net::TcpListener;
     /// TLS stream type for tokio runtime.
-    #[cfg(feature = "ws-tls-tokio")]
-    pub type TlsStream = Compat<async_native_tls::TlsStream<tokio::net::TcpStream>>;
+    #[cfg(any(feature = "ws-tls-tokio", feature = "ws-tls-async-std"))]
+    pub type TlsStream = async_native_tls::TlsStream<TcpStream>;
     /// Rustls TLS stream type for tokio runtime.
-    #[cfg(all(feature = "ws-rustls-tokio", not(feature = "ws-tls-tokio")))]
+    #[cfg(all(
+        feature = "ws-rustls-tokio",
+        not(any(feature = "ws-tls-tokio", feature = "ws-tls-async-std"))
+    ))]
     pub type TlsStream = Compat<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
     /// Dummy TLS stream type.
-    #[cfg(all(not(feature = "ws-tls-tokio"), not(feature = "ws-rustls-tokio")))]
+    #[cfg(all(
+        not(any(feature = "ws-tls-tokio", feature = "ws-tls-async-std")),
+        not(feature = "ws-rustls-tokio")
+    ))]
     pub type TlsStream = TcpStream;
 
     /// Create new TcpStream object.
@@ -569,12 +575,8 @@ pub mod compat {
 mod tests {
     use super::*;
     use crate::{rpc, Transport};
-    use futures::{
-        io::{BufReader, BufWriter},
-        StreamExt,
-    };
+    use futures::io::{BufReader, BufWriter};
     use soketto::handshake;
-    use tokio_stream::wrappers::TcpListenerStream;
 
     #[test]
     fn bounds_matching() {
@@ -588,13 +590,13 @@ mod tests {
     async fn should_send_a_request() {
         let _ = env_logger::try_init();
         // given
-        let addr = "127.0.0.1:3000";
-        let listener = futures::executor::block_on(compat::TcpListener::bind(addr)).expect("Failed to bind");
+        let listener = compat::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
         println!("Starting the server.");
-        tokio::spawn(server(listener, addr));
+        tokio::spawn(server(listener));
 
-        let endpoint = "ws://127.0.0.1:3000";
-        let ws = WebSocket::new(endpoint).await.unwrap();
+        let endpoint = format!("ws://{addr}");
+        let ws = WebSocket::new(&endpoint).await.unwrap();
 
         // when
         let res = ws.execute("eth_accounts", vec![rpc::Value::String("1".into())]);
@@ -603,10 +605,8 @@ mod tests {
         assert_eq!(res.await, Ok(rpc::Value::String("x".into())));
     }
 
-    async fn server(listener: compat::TcpListener, addr: &str) {
-        let mut incoming = TcpListenerStream::new(listener);
-        println!("Listening on: {}", addr);
-        while let Some(Ok(socket)) = incoming.next().await {
+    async fn server(listener: compat::TcpListener) {
+        while let Ok((socket, _)) = listener.accept().await {
             let socket = compat::compat(socket);
             let mut server = handshake::Server::new(BufReader::new(BufWriter::new(socket)));
             let key = {

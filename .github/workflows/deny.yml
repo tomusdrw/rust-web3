@@ -1,27 +1,19 @@
-name:                   Cargo deny
+name: Cargo deny
 
 on:
   pull_request:
   push:
-    branches:
-      - master
-    tags:
-      - v*
-    paths-ignore:
-      - 'README.md'
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    branches: [master]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
 jobs:
   cargo-deny:
-    runs-on:            ubuntu-latest
+    runs-on: ubuntu-latest
     steps:
-      - name:           Checkout sources & submodules
-        uses:           actions/checkout@master
+      - uses: actions/checkout@v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@v2.1.5
         with:
-          fetch-depth:  5
-          submodules:   recursive
-      - name:           Cargo deny
-        uses:           EmbarkStudios/cargo-deny-action@v1
-        with:
-          command:      "check --hide-inclusion-graph"
+          arguments: --locked --all-features

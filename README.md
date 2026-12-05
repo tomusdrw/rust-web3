@@ -126,13 +126,13 @@ _Note: To fully replicate the default features also add `signing` & `ipc-tokio` 
 
 The library supports following features:
 - `http` - Enables HTTP transport (requires `tokio` runtime, because of `hyper`).
-- `http-tls` - Enables TLS support via `reqwest/default-tls` for HTTP transport (implies `http`; default).
+- `http-tls` - Enables TLS support via `reqwest/native-tls` for HTTP transport (implies `http`; default).
 - `http-native-tls` - Enables TLS support via `reqwest/native-tls` for HTTP transport (implies `http`).
-- `http-rustls-tls` - Enables TLS support via `reqwest/rustls-tls` for HTTP transport (implies `http`).
+- `http-rustls-tls` - Enables TLS support via `reqwest/rustls` for HTTP transport (implies `http`).
 - `ws-tokio` - Enables WS transport using `tokio` runtime.
 - `ws-tls-tokio` - Enables TLS support for WS transport (implies `ws-tokio`; default).
 - `ws-rustls-tokio` - Enables rustls TLS support for WS transport (implies `ws-tokio`).
-- `ws-async-std` - Enables WS transport using `async-std` runtime.
+- `ws-async-std` - Enables WS transport using the smol networking and executor crates, compatible with async-std applications. Tokio takes precedence when both WebSocket runtimes are enabled.
 - `ws-tls-async-std` - Enables TLS support for WS transport (implies `ws-async-std`).
 - `ipc-tokio` - Enables IPC transport using `tokio` runtime (default).
 - `signing` - Enable account namespace and local-signing support (default).

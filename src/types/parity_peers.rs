@@ -1,5 +1,5 @@
 //! Types for getting peer information
-use ethereum_types::U256;
+use ethabi::ethereum_types::U256;
 use serde::{Deserialize, Serialize};
 
 /// Stores active peer count, connected count, max connected peers

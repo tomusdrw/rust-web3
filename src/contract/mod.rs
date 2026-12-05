@@ -228,14 +228,14 @@ impl<T: Transport> Contract<T> {
     }
 
     /// Call constant function
-    pub fn query<R, A, B, P>(
-        &self,
+    pub fn query<'a, R, A, B, P>(
+        &'a self,
         func: &str,
         params: P,
         from: A,
         options: Options,
         block: B,
-    ) -> impl Future<Output = Result<R>> + '_
+    ) -> impl Future<Output = Result<R>> + use<'a, T, R, A, B, P> + 'a
     where
         R: Detokenize,
         A: Into<Option<Address>>,
