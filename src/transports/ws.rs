@@ -630,6 +630,25 @@ mod tests {
     use soketto::handshake;
 
     #[test]
+    fn mixed_reply_fails_only_the_submissions_it_identifies() {
+        let mut pending = PendingRequests::default();
+        let (first_tx, mut first) = oneshot::channel();
+        let (second_tx, mut second) = oneshot::channel();
+        let (other_tx, mut other) = oneshot::channel();
+        pending.insert(vec![1, 2], first_tx);
+        pending.insert(vec![3, 4], second_tx);
+        pending.insert(vec![5], other_tx);
+
+        pending.respond(br#"[{"jsonrpc":"2.0","id":2,"result":"a"},{"jsonrpc":"2.0","id":3,"result":"b"}]"#);
+        assert!(matches!(first.try_recv(), Ok(Some(Err(Error::InvalidResponse(_))))));
+        assert!(matches!(second.try_recv(), Ok(Some(Err(Error::InvalidResponse(_))))));
+        assert!(other.try_recv().unwrap().is_none());
+
+        pending.respond(br#"{"jsonrpc":"2.0","id":5,"result":"ok"}"#);
+        assert_eq!(other.try_recv().unwrap().unwrap().unwrap(), vec![Ok("ok".into())]);
+    }
+
+    #[test]
     fn incomplete_batch_resolves_its_waiter_and_releases_all_ids() {
         let mut pending = PendingRequests::default();
         let (batch_tx, mut batch) = oneshot::channel();
