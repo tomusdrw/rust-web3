@@ -1,6 +1,5 @@
 #![cfg(all(feature = "http", not(target_arch = "wasm32")))]
 
-use futures::FutureExt;
 use http_body_util::{BodyExt, Full};
 use hyper::{
     body::{Bytes, Incoming},
@@ -17,6 +16,7 @@ use tokio::{
 };
 use web3::{
     error::TransportError,
+    futures::FutureExt,
     transports::{Batch, Http},
     BatchTransport, Error, Transport, Web3,
 };
