@@ -40,7 +40,7 @@ where
     }
 
     /// Sends all requests as a batch.
-    pub fn submit_batch(&self) -> impl Future<Output = error::Result<Vec<error::Result<rpc::Value>>>> {
+    pub fn submit_batch(&self) -> impl Future<Output = error::Result<Vec<error::Result<rpc::Value>>>> + use<T> {
         let batch = std::mem::take(&mut *self.batch.lock());
         let ids = batch.iter().map(|&(id, _)| id).collect::<Vec<_>>();
 

@@ -1,5 +1,5 @@
 use crate::types::Bytes;
-use ethereum_types::{H256, U256};
+use ethabi::ethereum_types::{H256, U256};
 use serde::{Deserialize, Serialize};
 
 ///Proof struct returned by eth_getProof method
