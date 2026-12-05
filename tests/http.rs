@@ -14,7 +14,12 @@ use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpListener,
 };
-use web3::{error::TransportError, transports::Http, BatchTransport, Error, Transport, Web3};
+use web3::{
+    error::TransportError,
+    futures::FutureExt,
+    transports::{Batch, Http},
+    BatchTransport, Error, Transport, Web3,
+};
 
 async fn serve<S, F>(stream: S, reply: F)
 where
@@ -80,6 +85,52 @@ async fn batch_restores_request_order_and_preserves_item_errors() {
     assert_eq!(results[0].as_ref().unwrap(), &json!("0x539"));
     assert!(matches!(&results[1], Err(Error::Rpc(err)) if err.code.code() == -32000 && err.data == Some(json!(42))));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn dropping_unpolled_submission_only_cancels_its_calls() {
+    let (http, server) = peer(|calls| {
+        assert_eq!(calls.as_array().unwrap().len(), 1);
+        assert_eq!(calls[0]["method"], "net_version");
+        (
+            StatusCode::OK,
+            json!([{"id":calls[0]["id"],"jsonrpc":"2.0","result":"1"}]).to_string(),
+        )
+    })
+    .await;
+    let batch = Batch::new(http);
+    let first = batch.execute("eth_chainId", vec![]);
+    let second = batch.execute("eth_blockNumber", vec![]);
+    let cancelled = batch.submit_batch();
+
+    let other = batch.clone();
+    let surviving_call = other.execute("net_version", vec![]);
+    let surviving_submission = other.submit_batch();
+    let mut queued = batch.execute("eth_gasPrice", vec![]);
+
+    drop(cancelled);
+    assert!(matches!(first.now_or_never(), Some(Err(Error::Internal))));
+    assert!(matches!(second.now_or_never(), Some(Err(Error::Internal))));
+    assert!(surviving_submission.await.unwrap()[0].is_ok());
+    assert_eq!(surviving_call.now_or_never().unwrap().unwrap(), json!("1"));
+    assert!((&mut queued).now_or_never().is_none());
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn dropping_pending_submission_resolves_waiting_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let batch = Batch::new(Http::with_client(client, url.parse().unwrap()));
+    let mut call = batch.execute("eth_chainId", vec![]);
+    let mut submission = Box::pin(batch.submit_batch());
+
+    // The listener stays open without sending a response.
+    assert!(submission.as_mut().now_or_never().is_none());
+    assert!((&mut call).now_or_never().is_none());
+    drop(submission);
+    assert!(matches!(call.now_or_never(), Some(Err(Error::Internal))));
 }
 
 #[tokio::test]
