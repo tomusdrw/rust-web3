@@ -278,7 +278,7 @@ impl<T: Transport> Contract<T> {
         }
     }
 
-    /// Find events matching the topics.
+    /// Find events emitted by this contract matching the topics.
     pub async fn events<A, B, C, R>(&self, event: &str, topic0: A, topic1: B, topic2: C) -> Result<Vec<R>>
     where
         A: Tokenize,
@@ -310,7 +310,12 @@ impl<T: Transport> Contract<T> {
 
         let logs = self
             .eth
-            .logs(FilterBuilder::default().topic_filter(filter).build())
+            .logs(
+                FilterBuilder::default()
+                    .address(vec![self.address])
+                    .topic_filter(filter)
+                    .build(),
+            )
             .await?;
         logs.into_iter()
             .map(move |l| {
@@ -425,6 +430,27 @@ mod tests {
     fn contract<T: Transport>(transport: &T) -> Contract<&T> {
         let eth = api::Eth::new(transport);
         Contract::from_json(eth, Address::from_low_u64_be(1), include_bytes!("./res/token.json")).unwrap()
+    }
+
+    #[test]
+    fn event_filter_includes_contract_address_and_indexed_topics() {
+        let mut transport = TestTransport::default();
+        transport.set_response(serde_json::json!([]));
+        let token = contract(&transport);
+        let sender = Address::from_low_u64_be(42);
+        let events: Vec<(Address, Address, U256)> = crate::block_on(token.events("Transfer", sender, (), ())).unwrap();
+        assert!(events.is_empty());
+        transport.assert_request(
+            "eth_getLogs",
+            &[serde_json::json!({
+                "address": token.address(),
+                "topics": [
+                    "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+                    H256::from_low_u64_be(42)
+                ]
+            })
+            .to_string()],
+        );
     }
 
     #[test]
