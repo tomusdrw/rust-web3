@@ -22,6 +22,16 @@ jobs:
       - run: cargo check --locked --all-targets
       - run: cargo test --locked
       - run: cargo test --locked --features arbitrary_precision
+      - name: Test contract deployment and signed transactions against Anvil
+        env:
+          ANVIL_RELEASE: https://github.com/foundry-rs/foundry/releases/download/v1.10.1/foundry_v1.10.1_linux_amd64.tar.gz
+          ANVIL_SHA256: 577ba5548f74748c7e75bd324a98084b8812b1a34001b5c9527c832975ad06bc
+        run: |
+          mkdir -p "$RUNNER_TEMP/foundry"
+          curl --fail --location --retry 3 "$ANVIL_RELEASE" -o "$RUNNER_TEMP/foundry.tar.gz"
+          echo "$ANVIL_SHA256  $RUNNER_TEMP/foundry.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/foundry.tar.gz" -C "$RUNNER_TEMP/foundry" anvil
+          PATH="$RUNNER_TEMP/foundry:$PATH" cargo test --locked --test execution_client -- --ignored
       - run: cargo build --locked
 
   check-wasm:
@@ -36,7 +46,7 @@ jobs:
         run: |
           version=$(cargo metadata --locked --format-version 1 --features eip-1193 | jq -r '.packages[] | select(.name == "wasm-bindgen").version')
           cargo install --locked wasm-bindgen-cli --version "=$version"
-      - run: cargo test --locked --target wasm32-unknown-unknown --no-default-features --features eip-1193 --tests
+      - run: cargo test --locked --target wasm32-unknown-unknown --no-default-features --features eip-1193,signing --tests
 
   check-transports:
     name: Check Transports
@@ -50,4 +60,7 @@ jobs:
             cargo check --locked --no-default-features --features "$feature"
           done
       - run: cargo test --locked --lib --no-default-features --features ws-tls-async-std transports::ws
+      - run: cargo test --locked --no-default-features --features http-rustls-tls --test http
+      - run: cargo test --locked --no-default-features --features ws-rustls-tokio --test websocket
+      - run: cargo test --locked --no-default-features --features ws-tls-async-std --test websocket
       - run: cargo check --locked --all-features

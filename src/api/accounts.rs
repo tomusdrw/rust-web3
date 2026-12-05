@@ -569,3 +569,6 @@ mod tests {
         assert_eq!(signed, expected);
     }
 }
+
+#[cfg(all(test, feature = "signing"))]
+mod signing_vectors;
