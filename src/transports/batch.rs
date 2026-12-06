@@ -10,20 +10,19 @@ use futures::{
     Future, FutureExt,
 };
 use parking_lot::Mutex;
-use std::{collections::BTreeMap, pin::Pin, sync::Arc};
+use std::{pin::Pin, sync::Arc};
 
 type Pending = oneshot::Sender<error::Result<rpc::Value>>;
-type PendingRequests = Arc<Mutex<BTreeMap<RequestId, Pending>>>;
+type QueuedRequest = ((RequestId, rpc::Call), Pending);
 
 /// Transport allowing to batch queries together.
 ///
-/// Note: cloned instances of [Batch] share the queues of pending and unsent requests.
+/// Note: cloned instances of [Batch] share the same request queue.
 /// If you want to avoid it, use [Batch::new] repeatedly instead.
 #[derive(Debug, Clone)]
 pub struct Batch<T> {
     transport: T,
-    pending: PendingRequests,
-    batch: Arc<Mutex<Vec<(RequestId, rpc::Call)>>>,
+    batch: Arc<Mutex<Vec<QueuedRequest>>>,
 }
 
 impl<T> Batch<T>
@@ -34,31 +33,26 @@ where
     pub fn new(transport: T) -> Self {
         Batch {
             transport,
-            pending: Default::default(),
             batch: Default::default(),
         }
     }
 
-    /// Sends all requests as a batch.
+    /// Sends all queued requests as a batch.
+    ///
+    /// Dropping the returned future before completion resolves its individual calls with [Error::Internal].
     pub fn submit_batch(&self) -> impl Future<Output = error::Result<Vec<error::Result<rpc::Value>>>> + use<T> {
         let batch = std::mem::take(&mut *self.batch.lock());
-        let ids = batch.iter().map(|&(id, _)| id).collect::<Vec<_>>();
-
-        let batch = self.transport.send_batch(batch);
-        let pending = self.pending.clone();
+        let (requests, senders): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
+        let batch = self.transport.send_batch(requests);
 
         async move {
             let res = batch.await;
-            let mut pending = pending.lock();
-            for (idx, request_id) in ids.into_iter().enumerate() {
-                if let Some(rx) = pending.remove(&request_id) {
-                    // Ignore sending error
-                    let _ = match res {
-                        Ok(ref results) if results.len() > idx => rx.send(results[idx].clone()),
-                        Err(ref err) => rx.send(Err(err.clone())),
-                        _ => rx.send(Err(Error::Internal)),
-                    };
-                }
+            for (idx, sender) in senders.into_iter().enumerate() {
+                let result = match &res {
+                    Ok(results) => results.get(idx).cloned().unwrap_or(Err(Error::Internal)),
+                    Err(err) => Err(err.clone()),
+                };
+                let _ = sender.send(result);
             }
             res
         }
@@ -77,8 +71,7 @@ where
 
     fn send(&self, id: RequestId, request: rpc::Call) -> Self::Out {
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().insert(id, tx);
-        self.batch.lock().push((id, request));
+        self.batch.lock().push(((id, request), tx));
 
         SingleResult(rx)
     }

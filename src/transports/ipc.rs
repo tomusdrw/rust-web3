@@ -178,13 +178,13 @@ async fn run_server(unix_stream: UnixStream, messages_rx: UnboundedReceiverStrea
             message = messages_rx.next() => match message {
                 None => closed = true,
                 Some(TransportMessage::Subscribe(id, tx)) => {
-                    if subscription_txs.insert(id.clone(), tx).is_some() {
-                        log::warn!("Replacing a subscription with id {:?}", id);
+                    if subscription_txs.insert(id, tx).is_some() {
+                        log::warn!("Replacing a subscription");
                     }
                 },
                 Some(TransportMessage::Unsubscribe(id)) => {
                     if subscription_txs.remove(&id).is_none() {
-                        log::warn!("Unsubscribing not subscribed id {:?}", id);
+                        log::warn!("Unsubscribing from unknown subscription");
                     }
                 },
                 Some(TransportMessage::Single((request_id, rpc_call, response_tx))) => {
@@ -195,7 +195,7 @@ async fn run_server(unix_stream: UnixStream, messages_rx: UnboundedReceiverStrea
                     let bytes = helpers::to_string(&rpc::Request::Single(rpc_call)).into_bytes();
                     if let Err(err) = socket_writer.write_all(&bytes).await {
                         pending_response_txs.remove(&request_id);
-                        log::error!("IPC write error: {:?}", err);
+                        log::error!("IPC write error: {:?}", err.kind());
                     }
                 }
                 Some(TransportMessage::Batch(requests)) => {
@@ -214,7 +214,7 @@ async fn run_server(unix_stream: UnixStream, messages_rx: UnboundedReceiverStrea
                     let bytes = helpers::to_string(&rpc::Request::Batch(rpc_calls)).into_bytes();
 
                     if let Err(err) = socket_writer.write_all(&bytes).await {
-                        log::error!("IPC write error: {:?}", err);
+                        log::error!("IPC write error: {:?}", err.kind());
                         for request_id in request_ids {
                             pending_response_txs.remove(&request_id);
                         }
@@ -250,7 +250,7 @@ async fn run_server(unix_stream: UnixStream, messages_rx: UnboundedReceiverStrea
                     read_buffer.truncate(read_buffer.len() - read_len);
                 },
                 Some(Err(err)) => {
-                    log::error!("IPC read error: {:?}", err);
+                    log::error!("IPC read error: {:?}", err.kind());
                     return Err(err.into());
                 },
                 None => break,
@@ -272,14 +272,14 @@ fn notify(
         if let (Some(&rpc::Value::String(ref id)), Some(result)) = (id, result) {
             let id: SubscriptionId = id.clone().into();
             if let Some(tx) = subscription_txs.get(&id) {
-                if let Err(e) = tx.send(result.clone()) {
-                    log::error!("Error sending notification: {:?} (id: {:?}", e, id);
+                if tx.send(result.clone()).is_err() {
+                    log::error!("Notification receiver dropped");
                 }
             } else {
-                log::warn!("Got notification for unknown subscription (id: {:?})", id);
+                log::warn!("Got notification for unknown subscription");
             }
         } else {
-            log::error!("Got unsupported notification (id: {:?})", id);
+            log::error!("Got unsupported notification");
         }
     }
 
@@ -311,7 +311,7 @@ fn respond_output(
     let id = match id {
         rpc::Id::Num(num) => num as usize,
         _ => {
-            log::warn!("Got unsupported response (id: {:?})", id);
+            log::warn!("Got response with unsupported ID type");
             return Err(());
         }
     };
@@ -320,8 +320,8 @@ fn respond_output(
         log::warn!("Got response for unknown request (id: {:?})", id);
     })?;
 
-    response_tx.send(output).map_err(|err| {
-        log::warn!("Sending a response to deallocated channel: {:?}", err);
+    response_tx.send(output).map_err(|_| {
+        log::warn!("[id:{}] response receiver dropped", id);
     })
 }
 

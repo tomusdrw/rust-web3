@@ -1,5 +1,8 @@
 #![cfg(all(not(target_arch = "wasm32"), any(feature = "ws-tokio", feature = "ws-async-std")))]
 
+#[path = "support/logs.rs"]
+mod logs;
+
 use serde_json::{json, Value};
 use soketto::handshake::{server::Response, Server};
 use std::time::Duration;
@@ -69,9 +72,13 @@ async fn client(endpoint: &str) {
 
 #[tokio::test]
 async fn subscriptions_and_concurrent_requests_share_a_connection() {
+    logs::start();
     timeout(Duration::from_secs(10), async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("ws://{}/rpc?chain=dev", listener.local_addr().unwrap());
+        let endpoint = format!(
+            "ws://example_user:example_pass@{}/rpc?chain=dev",
+            listener.local_addr().unwrap()
+        );
         tokio::join!(
             async { server(listener.accept().await.unwrap().0).await },
             client(&endpoint)
@@ -79,6 +86,15 @@ async fn subscriptions_and_concurrent_requests_share_a_connection() {
     })
     .await
     .unwrap();
+    logs::assert_omitted(&[
+        "example_user",
+        "example_pass",
+        "/rpc",
+        "chain=dev",
+        "eth_chainId",
+        "new head",
+        "0x539",
+    ]);
 }
 
 #[tokio::test]
