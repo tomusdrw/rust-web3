@@ -13,11 +13,11 @@ edition = "2024"
 [dependencies]
 arrayvec = "0.7.9"
 derive_more = { version = "2.1.1", features = ["display", "from"] }
+ens-normalize = "0.1.1"
 ethabi = "18.0.0"
 futures = "0.3.34"
 futures-timer = "3.0.4"
 hex = "0.4.3"
-idna = "1.1.0"
 jsonrpc-core = "18.0.0"
 log = "0.4.35"
 parking_lot = "0.13.0"

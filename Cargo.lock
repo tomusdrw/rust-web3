@@ -572,6 +572,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
+name = "ens-normalize"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0122eb65f97557f03a51c5c02ab80f0d8143a96db469b13007f34dd21398c06"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "env_filter"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3145,6 +3155,7 @@ dependencies = [
  "async-net",
  "bytes",
  "derive_more",
+ "ens-normalize",
  "env_logger",
  "ethabi",
  "futures",
@@ -3156,7 +3167,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "idna",
  "js-sys",
  "jsonrpc-core",
  "log",
