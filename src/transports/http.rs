@@ -74,7 +74,7 @@ impl Http {
 
 // Id is only used for logging.
 async fn execute_rpc<T: DeserializeOwned>(client: &Client, url: Url, request: &Request, id: RequestId) -> Result<T> {
-    log::debug!("[id:{}] sending request: {:?}", id, serde_json::to_string(&request)?);
+    log::debug!("[id:{}] sending request", id);
     let response = client
         .post(url)
         .json(request)
@@ -89,9 +89,10 @@ async fn execute_rpc<T: DeserializeOwned>(client: &Client, url: Url, request: &R
         )))
     })?;
     log::debug!(
-        "[id:{}] received response: {:?}",
+        "[id:{}] received response (status {}, {} bytes)",
         id,
-        String::from_utf8_lossy(&response)
+        status.as_u16(),
+        response.len()
     );
     if !status.is_success() {
         return Err(Error::Transport(TransportError::Code(status.as_u16())));
