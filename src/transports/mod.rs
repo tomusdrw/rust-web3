@@ -1,5 +1,8 @@
 //! Supported Ethereum JSON-RPC transports.
 
+#[cfg(any(feature = "http", feature = "ws-tokio", feature = "ws-async-std"))]
+mod response;
+
 pub mod batch;
 
 pub use self::batch::Batch;

@@ -1,5 +1,6 @@
 //! HTTP Transport
 
+use super::response::handle_batch_response;
 use crate::{
     error::{Error, Result, TransportError},
     helpers, BatchTransport, RequestId, Transport,
@@ -11,12 +12,9 @@ use futures::future::LocalBoxFuture as BoxFuture;
 use jsonrpc_core::types::{Call, Output, Request, Value};
 use reqwest::{Client, Url};
 use serde::de::DeserializeOwned;
-use std::{
-    collections::HashMap,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    },
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
 };
 
 /// HTTP Transport
@@ -158,36 +156,6 @@ fn handle_possible_error_object_for_batched_request(value: Value) -> Result<Vec<
     }
     let outputs = serde_json::from_value(value)?;
     Ok(outputs)
-}
-
-// According to the jsonrpc specification batch responses can be returned in any order so we need to
-// restore the intended order.
-fn handle_batch_response(ids: &[RequestId], outputs: Vec<Output>) -> Result<Vec<RpcResult>> {
-    if ids.len() != outputs.len() {
-        return Err(Error::InvalidResponse("unexpected number of responses".to_string()));
-    }
-    let mut outputs = outputs
-        .into_iter()
-        .map(|output| Ok((id_of_output(&output)?, helpers::to_result_from_output(output))))
-        .collect::<Result<HashMap<_, _>>>()?;
-    ids.iter()
-        .map(|id| {
-            outputs
-                .remove(id)
-                .ok_or_else(|| Error::InvalidResponse(format!("batch response is missing id {}", id)))
-        })
-        .collect()
-}
-
-fn id_of_output(output: &Output) -> Result<RequestId> {
-    let id = match output {
-        Output::Success(success) => &success.id,
-        Output::Failure(failure) => &failure.id,
-    };
-    match id {
-        jsonrpc_core::Id::Num(num) => Ok(*num as RequestId),
-        _ => Err(Error::InvalidResponse("response id is not u64".to_string())),
-    }
 }
 
 #[cfg(test)]

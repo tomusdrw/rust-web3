@@ -16,7 +16,7 @@ use soketto::{
     handshake::{Client, ServerResponse},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     marker::Unpin,
     pin::Pin,
@@ -90,8 +90,86 @@ where
     }
 }
 
+#[derive(Default)]
+struct PendingRequests {
+    // Each wire request is stored once, keyed by its first member.
+    requests: BTreeMap<RequestId, (Vec<RequestId>, Pending)>,
+    owners: BTreeMap<RequestId, RequestId>,
+}
+
+impl PendingRequests {
+    fn insert(&mut self, ids: Vec<RequestId>, sender: Pending) -> Option<RequestId> {
+        let Some(&owner) = ids.first() else {
+            let _ = sender.send(Ok(Vec::new()));
+            return None;
+        };
+        for (i, &id) in ids.iter().enumerate() {
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.owners.entry(id) {
+                entry.insert(owner);
+            } else {
+                for registered in &ids[..i] {
+                    self.owners.remove(registered);
+                }
+                let _ = sender.send(Err(Error::InvalidResponse(format!(
+                    "duplicate pending request id {id}"
+                ))));
+                return None;
+            }
+        }
+        self.requests.insert(owner, (ids, sender));
+        Some(owner)
+    }
+
+    fn remove(&mut self, owner: RequestId) -> (Vec<RequestId>, Pending) {
+        let (ids, sender) = self.requests.remove(&owner).expect("owner has a pending request");
+        for id in &ids {
+            self.owners.remove(id);
+        }
+        (ids, sender)
+    }
+
+    fn respond(&mut self, data: &[u8]) {
+        let Ok(value) = serde_json::from_slice::<rpc::Value>(data) else {
+            log::warn!("Got invalid JSON in WS response");
+            return;
+        };
+        // Identify the waiters before decoding outputs. An incomplete or malformed
+        // reply can still carry enough IDs to report an error to its caller.
+        let members = value
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(&value));
+        let owners: BTreeSet<_> = members
+            .iter()
+            .filter_map(|member| RequestId::try_from(member.get("id")?.as_u64()?).ok())
+            .filter_map(|id| self.owners.get(&id).copied())
+            .collect();
+        if owners.len() != 1 {
+            log::warn!("WS response matched {} pending requests", owners.len());
+            for owner in owners {
+                let (_, sender) = self.remove(owner);
+                let _ = sender.send(Err(Error::InvalidResponse(
+                    "response mixes independent requests".into(),
+                )));
+            }
+            return;
+        }
+        let (ids, sender) = self.remove(*owners.first().unwrap());
+        let result = serde_json::from_value::<rpc::Response>(value)
+            .map_err(|err| Error::InvalidResponse(err.to_string()))
+            .and_then(|response| {
+                let outputs = match response {
+                    rpc::Response::Single(output) => vec![output],
+                    rpc::Response::Batch(outputs) => outputs,
+                };
+                super::response::handle_batch_response(&ids, outputs)
+            });
+        let _ = sender.send(result);
+    }
+}
+
 struct WsServerTask {
-    pending: BTreeMap<RequestId, Pending>,
+    pending: PendingRequests,
     subscriptions: BTreeMap<SubscriptionId, Subscription>,
     sender: connection::Sender<MaybeTlsStream<TcpStream, TlsStream>>,
     receiver: connection::Receiver<MaybeTlsStream<TcpStream, TlsStream>>,
@@ -209,16 +287,15 @@ impl WsServerTask {
         loop {
             select! {
                 msg = requests.next() => match msg {
-                    Some(TransportMessage::Request { id, request, sender: tx }) => {
-                        if pending.insert(id, tx).is_some() {
-                            log::warn!("Replacing a pending request with id {:?}", id);
-                        }
-                        let res = sender.send_text(request).await;
-                        let res2 = sender.flush().await;
-                        if res.and(res2).is_err() {
-                            // TODO [ToDr] Re-connect.
-                            log::error!("[id:{}] WebSocket write failed", id);
-                            pending.remove(&id);
+                    Some(TransportMessage::Request { ids, request, sender: tx }) => {
+                        if let Some(owner) = pending.insert(ids, tx) {
+                            let res = sender.send_text(request).await;
+                            let res2 = sender.flush().await;
+                            if let Err(e) = res.and(res2) {
+                                log::error!("[id:{}] WebSocket write failed", owner);
+                                let (_, tx) = pending.remove(owner);
+                                let _ = tx.send(Err(e.into()));
+                            }
                         }
                     }
                     Some(TransportMessage::Subscribe { id, sink }) => {
@@ -287,11 +364,7 @@ fn as_data_stream<T: Unpin + futures::AsyncRead + futures::AsyncWrite>(
     })
 }
 
-fn handle_message(
-    data: &[u8],
-    subscriptions: &BTreeMap<SubscriptionId, Subscription>,
-    pending: &mut BTreeMap<RequestId, Pending>,
-) {
+fn handle_message(data: &[u8], subscriptions: &BTreeMap<SubscriptionId, Subscription>, pending: &mut PendingRequests) {
     log::trace!("Received WebSocket message ({} bytes)", data.len());
     if let Ok(notification) = helpers::to_notification_from_slice(data) {
         if let rpc::Params::Map(params) = notification.params {
@@ -312,37 +385,13 @@ fn handle_message(
             }
         }
     } else {
-        let response = helpers::to_response_from_slice(data);
-        let outputs = match response {
-            Ok(rpc::Response::Single(output)) => vec![output],
-            Ok(rpc::Response::Batch(outputs)) => outputs,
-            _ => vec![],
-        };
-
-        let id = match outputs.get(0) {
-            Some(&rpc::Output::Success(ref success)) => success.id.clone(),
-            Some(&rpc::Output::Failure(ref failure)) => failure.id.clone(),
-            None => rpc::Id::Num(0),
-        };
-
-        if let rpc::Id::Num(num) = id {
-            if let Some(request) = pending.remove(&(num as usize)) {
-                log::trace!("[id:{}] delivering {} response(s)", num, outputs.len());
-                if request.send(helpers::to_results_from_outputs(outputs)).is_err() {
-                    log::warn!("[id:{}] response receiver dropped", num);
-                }
-            } else {
-                log::warn!("Got response for unknown request (id: {:?})", num);
-            }
-        } else {
-            log::warn!("Got response with unsupported ID type");
-        }
+        pending.respond(data);
     }
 }
 
 enum TransportMessage {
     Request {
-        id: RequestId,
+        ids: Vec<RequestId>,
         request: String,
         sender: oneshot::Sender<BatchResult>,
     },
@@ -388,11 +437,15 @@ impl WebSocket {
         self.requests.unbounded_send(msg).map_err(dropped_err)
     }
 
-    fn send_request(&self, id: RequestId, request: rpc::Request) -> error::Result<oneshot::Receiver<BatchResult>> {
+    fn send_request(
+        &self,
+        ids: Vec<RequestId>,
+        request: rpc::Request,
+    ) -> error::Result<oneshot::Receiver<BatchResult>> {
         let request = helpers::to_string(&request);
-        log::debug!("[id:{}] sending request ({} bytes)", id, request.len());
+        log::debug!("Sending {} calls ({} bytes)", ids.len(), request.len());
         let (sender, receiver) = oneshot::channel();
-        self.send(TransportMessage::Request { id, request, sender })?;
+        self.send(TransportMessage::Request { ids, request, sender })?;
         Ok(receiver)
     }
 }
@@ -469,7 +522,7 @@ impl Transport for WebSocket {
     }
 
     fn send(&self, id: RequestId, request: rpc::Call) -> Self::Out {
-        let response = self.send_request(id, rpc::Request::Single(request));
+        let response = self.send_request(vec![id], rpc::Request::Single(request));
         Response::new(response, batch_to_single)
     }
 }
@@ -481,10 +534,8 @@ impl BatchTransport for WebSocket {
     where
         T: IntoIterator<Item = (RequestId, rpc::Call)>,
     {
-        let mut it = requests.into_iter();
-        let (id, first) = it.next().map(|x| (x.0, Some(x.1))).unwrap_or_else(|| (0, None));
-        let requests = first.into_iter().chain(it.map(|x| x.1)).collect();
-        let response = self.send_request(id, rpc::Request::Batch(requests));
+        let (ids, calls) = requests.into_iter().unzip();
+        let response = self.send_request(ids, rpc::Request::Batch(calls));
         Response::new(response, batch_to_batch)
     }
 }
@@ -572,6 +623,49 @@ mod tests {
     use crate::{rpc, Transport};
     use futures::io::{BufReader, BufWriter};
     use soketto::handshake;
+
+    #[test]
+    fn mixed_reply_fails_only_the_submissions_it_identifies() {
+        let mut pending = PendingRequests::default();
+        let (first_tx, mut first) = oneshot::channel();
+        let (second_tx, mut second) = oneshot::channel();
+        let (other_tx, mut other) = oneshot::channel();
+        pending.insert(vec![1, 2], first_tx);
+        pending.insert(vec![3, 4], second_tx);
+        pending.insert(vec![5], other_tx);
+
+        pending.respond(br#"[{"jsonrpc":"2.0","id":2,"result":"a"},{"jsonrpc":"2.0","id":3,"result":"b"}]"#);
+        assert!(matches!(first.try_recv(), Ok(Some(Err(Error::InvalidResponse(_))))));
+        assert!(matches!(second.try_recv(), Ok(Some(Err(Error::InvalidResponse(_))))));
+        assert!(other.try_recv().unwrap().is_none());
+
+        pending.respond(br#"{"jsonrpc":"2.0","id":5,"result":"ok"}"#);
+        assert_eq!(other.try_recv().unwrap().unwrap().unwrap(), vec![Ok("ok".into())]);
+    }
+
+    #[test]
+    fn incomplete_batch_resolves_its_waiter_and_releases_all_ids() {
+        let mut pending = PendingRequests::default();
+        let (batch_tx, mut batch) = oneshot::channel();
+        let (single_tx, mut single) = oneshot::channel();
+        pending.insert(vec![1, 3], batch_tx);
+        pending.insert(vec![2], single_tx);
+
+        pending.respond(br#"[{"jsonrpc":"2.0","id":3,"result":true}]"#);
+        assert!(matches!(batch.try_recv(), Ok(Some(Err(Error::InvalidResponse(_))))));
+        assert!(single.try_recv().unwrap().is_none());
+
+        // Reusing both IDs also checks that the missing member was cleaned up.
+        let (retry_tx, mut retry) = oneshot::channel();
+        assert_eq!(pending.insert(vec![3, 1], retry_tx), Some(3));
+        pending.respond(br#"[{"jsonrpc":"2.0","id":1,"result":1},{"jsonrpc":"2.0","id":3,"result":3}]"#);
+        assert_eq!(
+            retry.try_recv().unwrap().unwrap().unwrap(),
+            vec![Ok(3.into()), Ok(1.into())]
+        );
+        pending.respond(br#"{"jsonrpc":"2.0","id":2,"result":2}"#);
+        assert_eq!(single.try_recv().unwrap().unwrap().unwrap(), vec![Ok(2.into())]);
+    }
 
     #[test]
     fn bounds_matching() {
