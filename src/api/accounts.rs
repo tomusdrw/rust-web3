@@ -351,7 +351,31 @@ mod accounts_signing {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+mod hash_tests {
+    use super::*;
+    use crate::transports::test::TestTransport;
+    use hex_literal::hex;
+
+    #[test]
+    fn accounts_hash_message() {
+        // test vector taken from:
+        // https://web3js.readthedocs.io/en/v1.2.2/web3-eth-accounts.html#hashmessage
+
+        let accounts = Accounts::new(TestTransport::default());
+        let hash = accounts.hash_message("Hello World");
+
+        assert_eq!(
+            hash,
+            hex!("a1de988600a42c4b4ab089b619297c17d53cffae5d5120d82d8a92d0bb3b78f2").into()
+        );
+
+        // this method does not actually make any requests.
+        accounts.transport().assert_no_more_requests();
+    }
+}
+
+#[cfg(all(test, feature = "signing", not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use crate::{
@@ -374,10 +398,9 @@ mod tests {
             gas: 2_000_000.into(),
             ..Default::default()
         };
-        let key = SecretKey::from_slice(&hex!(
-            "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318"
-        ))
-        .unwrap();
+        let key =
+            SecretKey::from_secret_bytes(hex!("4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318"))
+                .unwrap();
         let nonce = U256::zero();
         let gas_price = U256::from(21_000_000_000u128);
         let chain_id = "0x1";
@@ -415,10 +438,9 @@ mod tests {
 
     #[test]
     fn accounts_sign_transaction_with_all_parameters() {
-        let key = SecretKey::from_slice(&hex!(
-            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-        ))
-        .unwrap();
+        let key =
+            SecretKey::from_secret_bytes(hex!("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+                .unwrap();
 
         let accounts = Accounts::new(TestTransport::default());
         futures::executor::block_on(accounts.sign_transaction(
@@ -437,33 +459,15 @@ mod tests {
     }
 
     #[test]
-    fn accounts_hash_message() {
-        // test vector taken from:
-        // https://web3js.readthedocs.io/en/v1.2.2/web3-eth-accounts.html#hashmessage
-
-        let accounts = Accounts::new(TestTransport::default());
-        let hash = accounts.hash_message("Hello World");
-
-        assert_eq!(
-            hash,
-            hex!("a1de988600a42c4b4ab089b619297c17d53cffae5d5120d82d8a92d0bb3b78f2").into()
-        );
-
-        // this method does not actually make any requests.
-        accounts.transport().assert_no_more_requests();
-    }
-
-    #[test]
     fn accounts_sign() {
         // test vector taken from:
         // https://web3js.readthedocs.io/en/v1.2.2/web3-eth-accounts.html#sign
 
         let accounts = Accounts::new(TestTransport::default());
 
-        let key = SecretKey::from_slice(&hex!(
-            "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318"
-        ))
-        .unwrap();
+        let key =
+            SecretKey::from_secret_bytes(hex!("4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318"))
+                .unwrap();
         let signed = accounts.sign("Some data", SecretKeyRef::new(&key));
 
         assert_eq!(
@@ -502,10 +506,9 @@ mod tests {
 
     #[test]
     fn accounts_recover_signed() {
-        let key = SecretKey::from_slice(&hex!(
-            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-        ))
-        .unwrap();
+        let key =
+            SecretKey::from_secret_bytes(hex!("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+                .unwrap();
         let address: Address = signing::secret_key_address(&key);
 
         let accounts = Accounts::new(TestTransport::default());
@@ -547,10 +550,9 @@ mod tests {
             access_list: vec![],
             max_priority_fee_per_gas: 0.into(),
         };
-        let skey = SecretKey::from_slice(&hex!(
-            "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318"
-        ))
-        .unwrap();
+        let skey =
+            SecretKey::from_secret_bytes(hex!("4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318"))
+                .unwrap();
         let key = SecretKeyRef::new(&skey);
 
         let signed = tx.sign(key, 1);
@@ -567,3 +569,6 @@ mod tests {
         assert_eq!(signed, expected);
     }
 }
+
+#[cfg(all(test, feature = "signing"))]
+mod signing_vectors;

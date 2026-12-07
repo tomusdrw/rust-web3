@@ -1,34 +1,19 @@
-name:                   Check style
+name: Check style
 
 on:
   pull_request:
   push:
-    branches:
-      - master
-    tags:
-      - v*
-    paths-ignore:
-      - 'README.md'
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    branches: [master]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
 jobs:
-## Check stage
   check-fmt:
-    name:                          Check RustFmt
-    runs-on:                       ubuntu-latest
-    env:
-      RUST_BACKTRACE:   full
+    name: Check RustFmt
+    runs-on: ubuntu-latest
     steps:
-      - name:           Checkout sources & submodules
-        uses:           actions/checkout@master
-        with:
-          fetch-depth:  5
-          submodules:   recursive
-      - name:           Add rustfmt
-        run:            rustup component add rustfmt
-      - name:           rust-fmt check
-        uses:           actions-rs/cargo@master
-        with:
-          command:      fmt
-          args:         --all -- --check --config merge_imports=true
+      - uses: actions/checkout@v7.0.1
+      - run: rustup component add rustfmt
+      - run: cargo fmt --all --check

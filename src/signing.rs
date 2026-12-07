@@ -6,7 +6,7 @@ use crate::types::H256;
 #[derive(Debug, derive_more::Display, PartialEq, Clone)]
 pub enum SigningError {
     /// A message to sign is invalid. Has to be a non-zero 32-bytes slice.
-    #[display(fmt = "Message has to be a non-zero 32-bytes slice.")]
+    #[display("Message has to be a non-zero 32-bytes slice.")]
     InvalidMessage,
 }
 impl std::error::Error for SigningError {}
@@ -15,10 +15,10 @@ impl std::error::Error for SigningError {}
 #[derive(Debug, derive_more::Display, PartialEq, Clone)]
 pub enum RecoveryError {
     /// A message to recover is invalid. Has to be a non-zero 32-bytes slice.
-    #[display(fmt = "Message has to be a non-zero 32-bytes slice.")]
+    #[display("Message has to be a non-zero 32-bytes slice.")]
     InvalidMessage,
     /// A signature is invalid and the sender could not be recovered.
-    #[display(fmt = "Signature is invalid (check recovery id).")]
+    #[display("Signature is invalid (check recovery id).")]
     InvalidSignature,
 }
 impl std::error::Error for RecoveryError {}
@@ -30,15 +30,12 @@ pub use feature_gated::*;
 mod feature_gated {
     use super::*;
     use crate::types::Address;
-    use once_cell::sync::Lazy;
     pub use secp256k1::SecretKey;
     use secp256k1::{
         ecdsa::{RecoverableSignature, RecoveryId},
-        All, Message, PublicKey, Secp256k1,
+        Message, PublicKey,
     };
     use std::ops::Deref;
-
-    static CONTEXT: Lazy<Secp256k1<All>> = Lazy::new(Secp256k1::new);
 
     /// A trait representing ethereum-compatible key with signing capabilities.
     ///
@@ -100,10 +97,11 @@ mod feature_gated {
 
     impl<T: Deref<Target = SecretKey>> Key for T {
         fn sign(&self, message: &[u8], chain_id: Option<u64>) -> Result<Signature, SigningError> {
-            let message = Message::from_digest_slice(message).map_err(|_| SigningError::InvalidMessage)?;
-            let (recovery_id, signature) = CONTEXT.sign_ecdsa_recoverable(&message, self).serialize_compact();
+            let message = Message::from_digest(message.try_into().map_err(|_| SigningError::InvalidMessage)?);
+            let (recovery_id, signature) =
+                RecoverableSignature::sign_ecdsa_recoverable(message, self).serialize_compact();
 
-            let standard_v = recovery_id.to_i32() as u64;
+            let standard_v = u8::from(recovery_id) as u64;
             let v = if let Some(chain_id) = chain_id {
                 // When signing with a chain ID, add chain replay protection.
                 standard_v + 35 + chain_id * 2
@@ -118,10 +116,11 @@ mod feature_gated {
         }
 
         fn sign_message(&self, message: &[u8]) -> Result<Signature, SigningError> {
-            let message = Message::from_digest_slice(message).map_err(|_| SigningError::InvalidMessage)?;
-            let (recovery_id, signature) = CONTEXT.sign_ecdsa_recoverable(&message, self).serialize_compact();
+            let message = Message::from_digest(message.try_into().map_err(|_| SigningError::InvalidMessage)?);
+            let (recovery_id, signature) =
+                RecoverableSignature::sign_ecdsa_recoverable(message, self).serialize_compact();
 
-            let v = recovery_id.to_i32() as u64;
+            let v = u8::from(recovery_id) as u64;
             let r = H256::from_slice(&signature[..32]);
             let s = H256::from_slice(&signature[32..]);
 
@@ -137,12 +136,12 @@ mod feature_gated {
     ///
     /// Signature and `recovery_id` can be obtained from `types::Recovery` type.
     pub fn recover(message: &[u8], signature: &[u8], recovery_id: i32) -> Result<Address, RecoveryError> {
-        let message = Message::from_digest_slice(message).map_err(|_| RecoveryError::InvalidMessage)?;
-        let recovery_id = RecoveryId::from_i32(recovery_id).map_err(|_| RecoveryError::InvalidSignature)?;
+        let message = Message::from_digest(message.try_into().map_err(|_| RecoveryError::InvalidMessage)?);
+        let recovery_id = RecoveryId::try_from(recovery_id).map_err(|_| RecoveryError::InvalidSignature)?;
         let signature =
             RecoverableSignature::from_compact(signature, recovery_id).map_err(|_| RecoveryError::InvalidSignature)?;
-        let public_key = CONTEXT
-            .recover_ecdsa(&message, &signature)
+        let public_key = signature
+            .recover_ecdsa(message)
             .map_err(|_| RecoveryError::InvalidSignature)?;
 
         Ok(public_key_address(&public_key))
@@ -166,8 +165,7 @@ mod feature_gated {
 
     /// Gets the public address of a private key.
     pub(crate) fn secret_key_address(key: &SecretKey) -> Address {
-        let secp = &*CONTEXT;
-        let public_key = PublicKey::from_secret_key(secp, key);
+        let public_key = PublicKey::from_secret_key(key);
         public_key_address(&public_key)
     }
 }
@@ -195,7 +193,8 @@ pub fn keccak256(bytes: &[u8]) -> [u8; 32] {
 /// Result of the name hash algorithm.
 pub type NameHash = [u8; 32];
 
-/// Compute the hash of a domain name using the namehash algorithm.
+/// Hash the UTF-8 labels of an already normalized ENS name.
+/// For user input, use [`normalized_namehash`](crate::contract::ens::normalized_namehash) to apply ENSIP-15 first.
 ///
 /// [Specification](https://docs.ens.domains/contract-api-reference/name-processing#hashing-names)
 pub fn namehash(name: &str) -> NameHash {

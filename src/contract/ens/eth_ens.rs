@@ -1,12 +1,14 @@
 use crate::{
     api::Namespace,
-    contract::ens::{public_resolver::PublicResolver, registry::Registry, reverse_resolver::ReverseResolver},
+    contract::ens::{
+        labelhash, normalize_name, normalized_namehash, public_resolver::PublicResolver, registry::Registry,
+        reverse_resolver::ReverseResolver,
+    },
     signing::namehash,
     types::{Address, TransactionId, U256},
     Transport, Web3,
 };
 use hex::ToHex;
-use idna::Config;
 
 type ContractError = crate::contract::Error;
 type EthError = crate::ethabi::Error;
@@ -22,7 +24,6 @@ const CONTENTHASH_INTERFACE_ID: &[u8; 4] = &[0xbc, 0x1c, 0x58, 0xd1];
 pub struct Ens<T: Transport> {
     web3: Web3<T>,
     registry: Registry<T>,
-    idna: Config,
     transport: T,
 }
 
@@ -36,15 +37,10 @@ impl<T: Transport> Namespace<T> for Ens<T> {
 
         let registry = Registry::new(web3.eth());
 
-        let idna = Config::default()
-            .transitional_processing(false)
-            .use_std3_ascii_rules(true);
-
         Self {
             transport,
             web3,
             registry,
-            idna,
         }
     }
 
@@ -54,29 +50,18 @@ impl<T: Transport> Namespace<T> for Ens<T> {
 }
 
 impl<T: Transport> Ens<T> {
-    /// Normalize a domain name for namehash processing.
-    ///
-    /// [Specification](https://docs.ens.domains/contract-api-reference/name-processing#normalising-names)
-    fn normalize_name(&self, domain: &str) -> Result<String, ContractError> {
-        self.idna
-            .to_ascii(domain)
-            .map_err(|_| ContractError::Abi(EthError::InvalidData))
-    }
-
     /*** Main ENS Registry Functions Below ***/
 
     /// Returns the owner of the name specified by ```node```.
     pub async fn owner(&self, node: &str) -> Result<Address, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         self.registry.owner(node).await
     }
 
     /// Returns the address of the resolver responsible for the name specified by ```node```.
     pub async fn resolver(&self, node: &str) -> Result<Address, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         self.registry.resolver(node).await
     }
@@ -87,8 +72,7 @@ impl<T: Transport> Ens<T> {
     ///
     /// If TTL is zero, new data should be fetched on each query.
     pub async fn ttl(&self, node: &str) -> Result<u64, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         self.registry.ttl(node).await
     }
@@ -102,8 +86,7 @@ impl<T: Transport> Ens<T> {
     /// event Transfer(bytes32 indexed node, address owner);
     /// ```
     pub async fn set_owner(&self, from: Address, node: &str, owner: Address) -> Result<TransactionId, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         self.registry.set_owner(from, node, owner).await
     }
@@ -123,8 +106,7 @@ impl<T: Transport> Ens<T> {
         node: &str,
         address: Address,
     ) -> Result<TransactionId, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         self.registry.set_resolver(from, node, address).await
     }
@@ -138,14 +120,14 @@ impl<T: Transport> Ens<T> {
     /// event NewTTL(bytes32 indexed node, uint64 ttl);
     /// ```
     pub async fn set_ttl(&self, from: Address, node: &str, ttl: u64) -> Result<TransactionId, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         self.registry.set_ttl(from, node, ttl).await
     }
 
     /// Creates a new subdomain of ```node```, assigning ownership of it to the specified ```owner```.
     ///
+    /// The label must be a single, nonempty ENS label.
     /// If the domain already exists, ownership is reassigned but the resolver and TTL are left unmodified.
     ///
     /// For example, if you own alice.eth and want to create the subdomain iam.alice.eth, supply ```alice.eth``` as the ```node```, and ```iam``` as the ```label```.
@@ -161,11 +143,9 @@ impl<T: Transport> Ens<T> {
         label: &str,
         owner: Address,
     ) -> Result<TransactionId, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
-        let label = self.normalize_name(label)?;
-        let label = crate::signing::keccak256(label.as_bytes());
+        let label = labelhash(label)?;
 
         self.registry.set_subnode_owner(from, node, label, owner).await
     }
@@ -181,13 +161,13 @@ impl<T: Transport> Ens<T> {
         resolver: Address,
         ttl: u64,
     ) -> Result<TransactionId, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         self.registry.set_record(from, node, owner, resolver, ttl).await
     }
 
     /// Sets the owner, resolver and TTL for a subdomain, creating it if necessary.
+    /// The label must be a single, nonempty ENS label.
     ///
     /// This function is offered for convenience, and permits setting all three fields without first transferring ownership of the subdomain to the caller.
     pub async fn set_subdomain_record(
@@ -199,11 +179,9 @@ impl<T: Transport> Ens<T> {
         resolver: Address,
         ttl: u64,
     ) -> Result<TransactionId, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
-        let label = self.normalize_name(label)?;
-        let label = crate::signing::keccak256(label.as_bytes());
+        let label = labelhash(label)?;
 
         self.registry
             .set_subnode_record(from, node, label, owner, resolver, ttl)
@@ -231,8 +209,7 @@ impl<T: Transport> Ens<T> {
     ///
     /// This will return false for records that are in the legacy ENS registry but have not yet been migrated to the new one.
     pub async fn record_exists(&self, node: &str) -> Result<bool, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         self.registry.check_record_existence(node).await
     }
@@ -250,8 +227,7 @@ impl<T: Transport> Ens<T> {
     ///
     /// Note that the public resolver does not expose explicit interfaces for setter functions, so there are no automated means to check for support for a given setter function.
     pub async fn supports_interface(&self, node: &str, interface_id: [u8; 4]) -> Result<bool, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         let resolver_addr = self.registry.resolver(node).await?;
         let resolver = PublicResolver::new(self.web3.eth(), resolver_addr);
@@ -265,8 +241,7 @@ impl<T: Transport> Ens<T> {
     ///
     /// This function is specified in [EIP 137](https://eips.ethereum.org/EIPS/eip-137).
     pub async fn eth_address(&self, node: &str) -> Result<Address, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         let resolver_addr = self.registry.resolver(node).await?;
         let resolver = PublicResolver::new(self.web3.eth(), resolver_addr);
@@ -292,8 +267,7 @@ impl<T: Transport> Ens<T> {
         node: &str,
         addr: Address,
     ) -> Result<TransactionId, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         let resolver_addr = self.registry.resolver(node).await?;
         let resolver = PublicResolver::new(self.web3.eth(), resolver_addr);
@@ -313,8 +287,7 @@ impl<T: Transport> Ens<T> {
     ///
     /// A zero-length string will be returned if the specified coin ID does not exist on the specified node.
     pub async fn blockchain_address(&self, node: &str, coin_type: U256) -> Result<Vec<u8>, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         let resolver_addr = self.registry.resolver(node).await?;
         let resolver = PublicResolver::new(self.web3.eth(), resolver_addr);
@@ -343,8 +316,7 @@ impl<T: Transport> Ens<T> {
         coin_type: U256,
         addr: Vec<u8>,
     ) -> Result<TransactionId, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         let resolver_addr = self.registry.resolver(node).await?;
         let resolver = PublicResolver::new(self.web3.eth(), resolver_addr);
@@ -359,8 +331,7 @@ impl<T: Transport> Ens<T> {
     ///
     /// This function is specified in [EIP 619](https://github.com/ethereum/EIPs/issues/619).
     pub async fn pubkey(&self, node: &str) -> Result<([u8; 32], [u8; 32]), ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         let resolver_addr = self.registry.resolver(node).await?;
         let resolver = PublicResolver::new(self.web3.eth(), resolver_addr);
@@ -387,8 +358,7 @@ impl<T: Transport> Ens<T> {
         x: [u8; 32],
         y: [u8; 32],
     ) -> Result<TransactionId, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         let resolver_addr = self.registry.resolver(node).await?;
         let resolver = PublicResolver::new(self.web3.eth(), resolver_addr);
@@ -406,8 +376,7 @@ impl<T: Transport> Ens<T> {
     ///
     /// This function is specified in [EIP 1577](https://eips.ethereum.org/EIPS/eip-1157).
     pub async fn content_hash(&self, node: &str) -> Result<Vec<u8>, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         let resolver_addr = self.registry.resolver(node).await?;
         let resolver = PublicResolver::new(self.web3.eth(), resolver_addr);
@@ -435,8 +404,7 @@ impl<T: Transport> Ens<T> {
         node: &str,
         hash: Vec<u8>,
     ) -> Result<TransactionId, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         let resolver_addr = self.registry.resolver(node).await?;
         let resolver = PublicResolver::new(self.web3.eth(), resolver_addr);
@@ -479,8 +447,7 @@ impl<T: Transport> Ens<T> {
     ///
     /// This function is specified in [EIP 634]().
     pub async fn text(&self, node: &str, key: String) -> Result<String, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         let resolver_addr = self.registry.resolver(node).await?;
         let resolver = PublicResolver::new(self.web3.eth(), resolver_addr);
@@ -508,8 +475,7 @@ impl<T: Transport> Ens<T> {
         key: String,
         value: String,
     ) -> Result<TransactionId, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
 
         let resolver_addr = self.registry.resolver(node).await?;
         let resolver = PublicResolver::new(self.web3.eth(), resolver_addr);
@@ -546,7 +512,7 @@ impl<T: Transport> Ens<T> {
         resolver.canonical_name(node).await
     }
 
-    /// Sets the canonical ENS name for the provided ```node``` to ```name```.
+    /// Sets the canonical ENS name for the provided ```node``` to the ENSIP-15 normalized ```name```.
     ///
     /// Only callable by the owner of ```node```.
     ///
@@ -560,8 +526,8 @@ impl<T: Transport> Ens<T> {
         node: &str,
         name: String,
     ) -> Result<TransactionId, ContractError> {
-        let node = self.normalize_name(node)?;
-        let node = namehash(&node);
+        let node = normalized_namehash(node)?;
+        let name = normalize_name(&name)?;
 
         let resolver_addr = self.registry.resolver(node).await?;
         let resolver = ReverseResolver::new(self.web3.eth(), resolver_addr);

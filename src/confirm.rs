@@ -7,6 +7,7 @@ use crate::{
     Transport,
 };
 use futures::{Future, StreamExt};
+use futures_timer::Delay;
 use std::time::Duration;
 
 /// Checks whether an event has been confirmed.
@@ -82,12 +83,26 @@ async fn send_transaction_with_confirmation_<T: Transport>(
     confirmations: usize,
 ) -> error::Result<TransactionReceipt> {
     let eth = Eth::new(transport.clone());
-    if confirmations > 0 {
-        let confirmation_check = || transaction_receipt_block_number_check(&eth, hash);
-        let eth_filter = EthFilter::new(transport.clone());
-        let eth = eth.clone();
-        wait_for_confirmations(eth, eth_filter, poll_interval, confirmations, confirmation_check).await?;
+    if confirmations == 0 {
+        loop {
+            let receipt = eth.transaction_receipt(hash).await?;
+            if let Some(mined) = receipt.filter(|receipt| receipt.block_number.is_some()) {
+                return Ok(mined);
+            }
+            Delay::new(poll_interval).await;
+        }
     }
+
+    let confirmation_check = || transaction_receipt_block_number_check(&eth, hash);
+    let eth_filter = EthFilter::new(transport);
+    wait_for_confirmations(
+        eth.clone(),
+        eth_filter,
+        poll_interval,
+        confirmations,
+        confirmation_check,
+    )
+    .await?;
 
     let receipt = eth.transaction_receipt(hash).await?.ok_or_else(|| {
         error::Error::Transport(error::TransportError::Message(format!(
@@ -129,14 +144,72 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::send_transaction_with_confirmation;
+    use super::{send_raw_transaction_with_confirmation, send_transaction_with_confirmation};
     use crate::{
+        error::Error,
         rpc::Value,
         transports::test::TestTransport,
-        types::{Address, TransactionReceipt, TransactionRequest, H256, U64},
+        types::{Address, Bytes, TransactionReceipt, TransactionRequest, H256, U64},
     };
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn zero_confirmations_waits_for_a_mined_receipt() {
+        let mut transport = TestTransport::default();
+        let tx = TransactionRequest::default();
+        let hash = H256::from_low_u64_be(42);
+        let pending = TransactionReceipt {
+            transaction_hash: hash,
+            ..Default::default()
+        };
+        let mined = TransactionReceipt {
+            block_number: Some(1.into()),
+            block_hash: Some(H256::from_low_u64_be(7)),
+            ..pending.clone()
+        };
+        transport.add_response(json!(hash));
+        transport.add_response(Value::Null);
+        transport.add_response(json!(pending));
+        transport.add_response(json!(mined));
+
+        let receipt = futures::executor::block_on(send_transaction_with_confirmation(
+            &transport,
+            tx.clone(),
+            Duration::ZERO,
+            0,
+        ));
+
+        assert_eq!(receipt, Ok(mined));
+        transport.assert_request("eth_sendTransaction", &[json!(tx).to_string()]);
+        for _ in 0..3 {
+            transport.assert_request("eth_getTransactionReceipt", &[json!(hash).to_string()]);
+        }
+        transport.assert_no_more_requests();
+    }
+
+    #[test]
+    fn zero_confirmations_propagates_receipt_errors_after_a_pending_raw_transaction() {
+        let mut transport = TestTransport::default();
+        let tx = Bytes(vec![0xab]);
+        let hash = H256::from_low_u64_be(42);
+        transport.add_response(json!(hash));
+        transport.add_response(Value::Null);
+        // An exhausted TestTransport returns Error::Unreachable.
+        let receipt = futures::executor::block_on(send_raw_transaction_with_confirmation(
+            &transport,
+            tx.clone(),
+            Duration::ZERO,
+            0,
+        ));
+
+        assert_eq!(receipt, Err(Error::Unreachable));
+        transport.assert_request("eth_sendRawTransaction", &[json!(tx).to_string()]);
+        for _ in 0..2 {
+            transport.assert_request("eth_getTransactionReceipt", &[json!(hash).to_string()]);
+        }
+        transport.assert_no_more_requests();
+    }
 
     #[test]
     fn test_send_transaction_with_confirmation() {

@@ -1,168 +1,66 @@
-name:                              Compilation and Testing Suite
+name: Compilation and Testing Suite
 
 on:
   pull_request:
   push:
-    branches:
-      - master
-    tags:
-      - v*
-    paths-ignore:
-      - 'README.md'
+    branches: [master]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check-test-build:
-    runs-on:                       ubuntu-latest
-    name:                          Check, test and build
-    env:
-      RUST_BACKTRACE:              full
+    name: Check, test and build
+    runs-on: ubuntu-latest
     steps:
-      - name:                      Checkout sources & submodules
-        uses:                      actions/checkout@master
-        with:
-          fetch-depth:             5
-          submodules:              recursive
-## Check Stage
-      - name:                      Checking rust-stable
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 check
-          toolchain:               stable
-          args:                    --all  --verbose
-
-## Test Stage
-      - name:                      Testing rust-stable
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 test
-          toolchain:               stable
-          args:                    --all  --verbose
-      - name:                      Testing rust-stable with arbitrary_precision
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 test
-          toolchain:               stable
-          args:                    --all  --verbose --features arbitrary_precision
-
-## Build Stage
-      - name:                      Building rust-stable
-        uses:                      actions-rs/cargo@master
-        if:                        github.ref == 'refs/heads/master'
-        with:
-          command:                 build
-          toolchain:               stable
-          args:                    --all --verbose
+      - uses: actions/checkout@v7.0.1
+      - run: cargo check --locked --all-targets
+      - run: cargo test --locked
+      - run: cargo test --locked --features arbitrary_precision
+      - name: Test contract deployment and signed transactions against Anvil
+        env:
+          ANVIL_RELEASE: https://github.com/foundry-rs/foundry/releases/download/v1.10.1/foundry_v1.10.1_linux_amd64.tar.gz
+          ANVIL_SHA256: 577ba5548f74748c7e75bd324a98084b8812b1a34001b5c9527c832975ad06bc
+        run: |
+          mkdir -p "$RUNNER_TEMP/foundry"
+          curl --fail --location --retry 3 "$ANVIL_RELEASE" -o "$RUNNER_TEMP/foundry.tar.gz"
+          echo "$ANVIL_SHA256  $RUNNER_TEMP/foundry.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/foundry.tar.gz" -C "$RUNNER_TEMP/foundry" anvil
+          PATH="$RUNNER_TEMP/foundry:$PATH" cargo test --locked --test execution_client -- --ignored
+      - run: cargo build --locked
 
   check-wasm:
-    name:                          Check WASM
-    runs-on:                       ubuntu-latest
-    env:
-      RUST_BACKTRACE:              full
+    name: Check WASM
+    runs-on: ubuntu-latest
     steps:
-      - name:                      Checkout sources & submodules
-        uses:                      actions/checkout@master
-        with:
-          fetch-depth:             5
-          submodules:              recursive
-      - name:                      Add WASM Utilities
-        run:                       rustup target add wasm32-unknown-unknown --toolchain stable && cargo install wasm-bindgen-cli
-## Check Stage
-      - name:                      Checking wasm32
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 check
-          toolchain:               stable
-          args:                    --target wasm32-unknown-unknown --no-default-features --features eip-1193
-      - name:                      Checking wasm32 with http
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 check
-          toolchain:               stable
-          args:                    --target wasm32-unknown-unknown --no-default-features --features http,wasm
-      - name:                      Testing wasm32
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                test
-          toolchain:              stable
-          args:                   --target wasm32-unknown-unknown --no-default-features --features eip-1193 --tests
+      - uses: actions/checkout@v7.0.1
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo check --locked --target wasm32-unknown-unknown --no-default-features --features eip-1193
+      - run: cargo check --locked --target wasm32-unknown-unknown --no-default-features --features http,wasm,signing
+      - name: Install matching wasm-bindgen test runner
+        run: |
+          version=$(cargo metadata --locked --format-version 1 --features eip-1193 | jq -r '.packages[] | select(.name == "wasm-bindgen").version')
+          cargo install --locked wasm-bindgen-cli --version "=$version"
+      - run: cargo test --locked --target wasm32-unknown-unknown --no-default-features --features eip-1193,signing --tests
 
   check-transports:
-    name:                          Check Transports
-    runs-on:                       ubuntu-latest
-    env:
-      RUST_BACKTRACE:              full
+    name: Check Transports
+    runs-on: ubuntu-latest
     steps:
-      - name:                      Checkout sources & submodules
-        uses:                      actions/checkout@master
-        with:
-          fetch-depth:             5
-          submodules:              recursive
-## Check Stage
-      - name:                      Checking without transports
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 check
-          toolchain:               stable
-          args:                    --no-default-features
-      - name:                      Checking http
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 check
-          toolchain:               stable
-          args:                    --no-default-features --features http
-      - name:                      Checking http-tls
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 check
-          toolchain:               stable
-          args:                    --no-default-features --features http-tls
-      - name:                      Checking http-native-tls
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 check
-          toolchain:               stable
-          args:                    --no-default-features --features http-native-tls
-      - name:                      Checking http-rustls-tls
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 check
-          toolchain:               stable
-          args:                    --no-default-features --features http-rustls-tls
-      - name:                      Checking ws-tokio
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 check
-          toolchain:               stable
-          args:                    --no-default-features --features ws-tokio
-      - name:                      Checking ws-tls-tokio
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 check
-          toolchain:               stable
-          args:                    --no-default-features --features ws-tls-tokio
-      - name:                      Checking ws-rustls-tokio
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 check
-          toolchain:               stable
-          args:                    --no-default-features --features ws-rustls-tokio
-      - name:                      Checking ws-async-std
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 check
-          toolchain:               stable
-          args:                    --no-default-features --features ws-async-std
-      - name:                      Checking ws-tls-async-std
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 check
-          toolchain:               stable
-          args:                    --no-default-features --features ws-tls-async-std
-      - name:                      Checking ipc-tokio
-        uses:                      actions-rs/cargo@master
-        with:
-          command:                 check
-          toolchain:               stable
-          args:                    --no-default-features --features ipc-tokio
+      - uses: actions/checkout@v7.0.1
+      - run: cargo check --locked --no-default-features
+      - name: Check each transport independently
+        run: |
+          for feature in http http-tls http-native-tls http-rustls-tls ws-tokio ws-tls-tokio ws-rustls-tokio ws-async-std ws-tls-async-std ipc-tokio; do
+            cargo check --locked --no-default-features --features "$feature"
+          done
+      - run: cargo test --locked --lib --no-default-features --features ws-tls-async-std transports::ws
+      - run: cargo test --locked --no-default-features --features http-rustls-tls --test http
+      - run: cargo test --locked --no-default-features --features ws-rustls-tokio --test websocket
+      - run: cargo test --locked --no-default-features --features ws-tls-async-std --test websocket
+      - run: cargo check --locked --all-features

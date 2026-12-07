@@ -69,7 +69,7 @@ impl Eip1193 {
     /// Get a `Stream` of `connect` events, and the `chainId`s connected to. NB the delivery on these
     /// is unreliable, sometimes you get one on page load and sometimes you don't. The `Stream` will
     /// be closed when the `Eip1193` is dropped.
-    pub fn connect_stream(&self) -> impl Stream<Item = Option<String>> {
+    pub fn connect_stream(&self) -> impl Stream<Item = Option<String>> + use<> {
         self.handle_ad_hoc_event("connect", |evt_js| {
             let evt = deserialize_from_js::<ConnectEvent>(evt_js).expect("couldn't parse connect event");
             evt.chain_id
@@ -78,7 +78,7 @@ impl Eip1193 {
 
     /// Get a `Stream` of `disconnect` events, with the associated errors. Same drop behavior as
     /// above.
-    pub fn disconnect_stream(&self) -> impl Stream<Item = jsonrpc_core::Error> {
+    pub fn disconnect_stream(&self) -> impl Stream<Item = jsonrpc_core::Error> + use<> {
         self.handle_ad_hoc_event("disconnect", |evt_js| {
             deserialize_from_js(evt_js).expect("deserializing disconnect error failed")
         })
@@ -86,7 +86,7 @@ impl Eip1193 {
 
     /// Get a `Stream` of `chainChanged` events, with the `chainId`s changed to. Same drop behavior
     /// as above.
-    pub fn chain_changed_stream(&self) -> impl Stream<Item = U256> {
+    pub fn chain_changed_stream(&self) -> impl Stream<Item = U256> + use<> {
         self.handle_ad_hoc_event("chainChanged", |evt_js| {
             Self::deserialize_js_string(&evt_js, "chain changed event")
         })
@@ -94,7 +94,7 @@ impl Eip1193 {
 
     /// Get a `Stream` of `accountsChanged` events, with the addresses that are now accessible. Same
     /// drop behavior as above.
-    pub fn accounts_changed_stream(&self) -> impl Stream<Item = Vec<Address>> {
+    pub fn accounts_changed_stream(&self) -> impl Stream<Item = Vec<Address>> + use<> {
         self.handle_ad_hoc_event("accountsChanged", |evt_js| {
             js_sys::Array::unchecked_from_js(evt_js)
                 .iter()
@@ -105,7 +105,7 @@ impl Eip1193 {
 
     /// Helper function for handling events other than `message`. Given the event name and a
     /// processor function, create a stream of processed events.
-    fn handle_ad_hoc_event<T, F>(&self, name: &str, handler: F) -> impl Stream<Item = T>
+    fn handle_ad_hoc_event<T, F>(&self, name: &str, handler: F) -> impl Stream<Item = T> + use<T, F>
     where
         F: Fn(JsValue) -> T + 'static,
         T: 'static,
