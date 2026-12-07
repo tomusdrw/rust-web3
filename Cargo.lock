@@ -3147,7 +3147,7 @@ dependencies = [
 
 [[package]]
 name = "web3"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "arrayvec",
  "async-global-executor",

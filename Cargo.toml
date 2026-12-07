@@ -1,6 +1,6 @@
 [package]
 name = "web3"
-version = "0.20.0"
+version = "0.21.0"
 description = "Ethereum JSON-RPC client."
 repository = "https://github.com/tomusdrw/rust-web3"
 documentation = "https://docs.rs/web3"
