@@ -308,7 +308,9 @@ impl WsServerTask {
                             log::warn!("Unsubscribing from unknown subscription");
                         }
                     }
-                    None => {}
+                    None => {
+                        sender.close().await.expect("Fail to close WS")
+                    }
                 },
                 res = receiver.next() => match res {
                     Some(Ok(data)) => {
