@@ -7,6 +7,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: Checkout Actions Repository
-      uses: actions/checkout@v7.0.1
+      uses: actions/checkout@v7
     - name: Check spelling of the entire repository
       uses: crate-ci/typos@v1.53.0
