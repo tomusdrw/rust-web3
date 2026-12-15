@@ -47,12 +47,35 @@ mod accounts_signing {
             TransactionParameters, U256, U64,
         },
     };
-    use rlp::RlpStream;
+    use rlp::{Encodable, RlpStream};
     use std::convert::TryInto;
 
     const LEGACY_TX_ID: u64 = 0;
     const ACCESSLISTS_TX_ID: u64 = 1;
     const EIP1559_TX_ID: u64 = 2;
+
+    // The `primitive_types` types re-exported from `ethabi` only implement `Encodable`
+    // for `rlp` 0.5 (via `impl-rlp`), which does not apply to `rlp` 0.6. This wrapper
+    // reproduces that encoding for the values used below: a big-endian string with
+    // leading zeroes trimmed.
+    struct FixedBE<'a>(&'a [u8]);
+
+    impl Encodable for FixedBE<'_> {
+        fn rlp_append(&self, s: &mut RlpStream) {
+            let start = self.0.iter().position(|&b| b != 0).unwrap_or(self.0.len());
+            s.encoder().encode_value(&self.0[start..]);
+        }
+    }
+
+    fn append_fixed(stream: &mut RlpStream, bytes: &[u8]) {
+        stream.append(&FixedBE(bytes));
+    }
+
+    fn append_u256(stream: &mut RlpStream, value: U256) {
+        let mut bytes = [0u8; 32];
+        value.to_big_endian(&mut bytes);
+        append_fixed(stream, &bytes);
+    }
 
     impl<T: Transport> Accounts<T> {
         /// Gets the parent `web3` namespace
@@ -200,15 +223,15 @@ mod accounts_signing {
 
     impl Transaction {
         fn rlp_append_legacy(&self, stream: &mut RlpStream) {
-            stream.append(&self.nonce);
-            stream.append(&self.gas_price);
-            stream.append(&self.gas);
+            append_u256(stream, self.nonce);
+            append_u256(stream, self.gas_price);
+            append_u256(stream, self.gas);
             if let Some(to) = self.to {
-                stream.append(&to);
+                append_fixed(stream, to.as_bytes());
             } else {
                 stream.append(&"");
             }
-            stream.append(&self.value);
+            append_u256(stream, self.value);
             stream.append(&self.data);
         }
 
@@ -257,16 +280,16 @@ mod accounts_signing {
             // append chain_id. from EIP-2930: chainId is defined to be an integer of arbitrary size.
             stream.append(&chain_id);
 
-            stream.append(&self.nonce);
-            stream.append(&self.max_priority_fee_per_gas);
-            stream.append(&self.gas_price);
-            stream.append(&self.gas);
+            append_u256(&mut stream, self.nonce);
+            append_u256(&mut stream, self.max_priority_fee_per_gas);
+            append_u256(&mut stream, self.gas_price);
+            append_u256(&mut stream, self.gas);
             if let Some(to) = self.to {
-                stream.append(&to);
+                append_fixed(&mut stream, to.as_bytes());
             } else {
                 stream.append(&"");
             }
-            stream.append(&self.value);
+            append_u256(&mut stream, self.value);
             stream.append(&self.data);
 
             self.rlp_append_access_list(&mut stream);
@@ -280,18 +303,18 @@ mod accounts_signing {
 
         fn rlp_append_signature(&self, stream: &mut RlpStream, signature: &Signature) {
             stream.append(&signature.v);
-            stream.append(&U256::from_big_endian(signature.r.as_bytes()));
-            stream.append(&U256::from_big_endian(signature.s.as_bytes()));
+            append_u256(stream, U256::from_big_endian(signature.r.as_bytes()));
+            append_u256(stream, U256::from_big_endian(signature.s.as_bytes()));
         }
 
         fn rlp_append_access_list(&self, stream: &mut RlpStream) {
             stream.begin_list(self.access_list.len());
             for access in self.access_list.iter() {
                 stream.begin_list(2);
-                stream.append(&access.address);
+                append_fixed(stream, access.address.as_bytes());
                 stream.begin_list(access.storage_keys.len());
                 for storage_key in access.storage_keys.iter() {
-                    stream.append(storage_key);
+                    append_fixed(stream, storage_key.as_bytes());
                 }
             }
         }

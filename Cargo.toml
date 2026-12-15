@@ -21,9 +21,10 @@ hex = "0.4.3"
 jsonrpc-core = "18.0.0"
 log = "0.4.35"
 parking_lot = "0.13.0"
-# Match the Encodable implementations on ethabi’s Ethereum types.
-rlp = { version = "0.5.2", optional = true }
-serde = { version = "1.0.229", features = ["derive"] }
+# rlp 0.6 is used for transaction encoding; see the FixedBE helper in api::accounts
+# for encoding ethabi’s Ethereum types, whose Encodable impls target rlp 0.5.
+rlp = { version = "0.6.1", optional = true }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tiny-keccak = { version = "2.0.2", features = ["keccak"] }
 pin-project = "1.2.0"
@@ -41,7 +42,7 @@ rustls-pki-types = { version = "1.16.0", optional = true }
 webpki-roots = { version = "1.0.12", optional = true }
 async-net = { version = "2.0.0", optional = true }
 async-global-executor = { version = "3.1.0", optional = true }
-tokio = { version = "1.54.1", optional = true, features = ["full"] }
+tokio = { version = "1.54.2", optional = true, features = ["full"] }
 tokio-stream = { version = "0.1.19", optional = true }
 tokio-util = { version = "0.7.20", optional = true, features = ["compat", "io"] }
 soketto = { version = "0.8.1", optional = true }
@@ -50,14 +51,17 @@ url = { version = "2.5.9", optional = true }
 ## EIP-1193
 js-sys = { version = "0.3.107", optional = true }
 # Enable the JS backend for the getrandom version used by ethabi’s fixed hashes.
-getrandom = { version = "0.2.17", features = ["js"], optional = true }
+getrandom = { version = "0.4.4", features = ["wasm_js"], optional = true }
+# The getrandom 0.2 copy ethabi’s fixed hashes pull in transitively (via rand 0.8) also
+# needs a JS backend on wasm; features do not unify across getrandom major versions.
+getrandom-legacy = { package = "getrandom", version = "0.2", features = ["js"], optional = true }
 serde-wasm-bindgen = { version = "0.6.5", optional = true }
 wasm-bindgen = { version = "0.2.130", optional = true }
 wasm-bindgen-futures = { version = "0.4.80", optional = true }
 
 [dev-dependencies]
 # For examples
-env_logger = "0.11.12"
+env_logger = "0.11.13"
 hex-literal = "1.1.0"
 wasm-bindgen-test = "0.3.80"
 
@@ -73,7 +77,7 @@ tokio = { version = "1.54.1", features = ["full"] }
 
 [features]
 default = ["http-tls", "signing", "ws-tls-tokio", "ipc-tokio"]
-wasm = ["futures-timer/wasm-bindgen", "getrandom"]
+wasm = ["futures-timer/wasm-bindgen", "getrandom", "getrandom-legacy"]
 eip-1193 = ["wasm", "js-sys", "serde-wasm-bindgen", "wasm-bindgen", "wasm-bindgen-futures"]
 _http_base = ["reqwest", "bytes", "url"]
 http = ["_http_base"]
