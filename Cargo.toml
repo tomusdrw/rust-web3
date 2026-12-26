@@ -42,7 +42,7 @@ rustls-pki-types = { version = "1.16.0", optional = true }
 webpki-roots = { version = "1.0.12", optional = true }
 async-net = { version = "2.0.0", optional = true }
 async-global-executor = { version = "3.1.0", optional = true }
-tokio = { version = "1.54.2", optional = true, features = ["full"] }
+tokio = { version = "1.55.0", optional = true, features = ["full"] }
 tokio-stream = { version = "0.1.19", optional = true }
 tokio-util = { version = "0.7.20", optional = true, features = ["compat", "io"] }
 soketto = { version = "0.8.1", optional = true }
