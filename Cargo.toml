@@ -49,21 +49,21 @@ soketto = { version = "0.8.1", optional = true }
 ## Shared (WS, HTTP)
 url = { version = "2.5.9", optional = true }
 ## EIP-1193
-js-sys = { version = "0.3.107", optional = true }
+js-sys = { version = "0.3.108", optional = true }
 # Enable the JS backend for the getrandom version used by ethabi’s fixed hashes.
 getrandom = { version = "0.4.4", features = ["wasm_js"], optional = true }
 # The getrandom 0.2 copy ethabi’s fixed hashes pull in transitively (via rand 0.8) also
 # needs a JS backend on wasm; features do not unify across getrandom major versions.
 getrandom-legacy = { package = "getrandom", version = "0.2", features = ["js"], optional = true }
 serde-wasm-bindgen = { version = "0.6.5", optional = true }
-wasm-bindgen = { version = "0.2.130", optional = true }
-wasm-bindgen-futures = { version = "0.4.80", optional = true }
+wasm-bindgen = { version = "0.2.131", optional = true }
+wasm-bindgen-futures = { version = "0.4.81", optional = true }
 
 [dev-dependencies]
 # For examples
 env_logger = "0.11.13"
 hex-literal = "1.1.0"
-wasm-bindgen-test = "0.3.80"
+wasm-bindgen-test = "0.3.81"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 rcgen = "0.14.11"
